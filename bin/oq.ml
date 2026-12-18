@@ -1,9 +1,9 @@
 open Core
 open Cmdliner
 
-let run strict now tz input_path query =
+let run strict now tz limit max_bytes non_zero input_path query =
   let request : Oq.Cli.request =
-    { input_path; query; strict; now; tz }
+    { input_path; query; strict; now; tz; limit; max_bytes; non_zero }
   in
   let outcome = Oq.Cli.execute request in
   Option.iter outcome.stdout ~f:Stdio.print_endline;
@@ -36,6 +36,33 @@ let tz_arg =
         ~doc:
           "Reference timezone for deterministic relative date evaluation \
            (example: America/Los_Angeles).")
+
+let limit_arg =
+  Arg.(
+    value
+    & opt (some int) None
+    & info [ "limit" ] ~docv:"N"
+        ~doc:
+          "In directory mode, cap output to at most N matching file groups \
+           (positive integer >= 1).")
+
+let max_bytes_arg =
+  Arg.(
+    value
+    & opt (some int) None
+    & info [ "max-bytes" ] ~docv:"BYTES"
+        ~doc:
+          "Cap rendered stdout output to at most BYTES bytes (positive \
+           integer >= 1; truncates deterministically with warning metadata).")
+
+let non_zero_arg =
+  Arg.(
+    value
+    & flag
+    & info [ "non-zero" ]
+        ~doc:
+          "In directory mode, omit file groups whose query result evaluates \
+           to integer 0 (useful with .search(...) | .length).")
 
 let input_path_arg =
   Arg.(
@@ -82,7 +109,10 @@ let man =
       "Date ranges for .scheduled/.deadline/.closed: \
        today, tomorrow, yesterday, this_week, next_7d. \
        .scheduled/.deadline also support overdue.";
-    `P "Regex search uses /pattern/flags with flags from: i, m, s.";
+    `P "Regex search uses /pattern/flags with flags from: i, m, s. Escape \
+        interior slashes as \\/. For a literal search starting with '/', \
+        escape the leading slash as '\\/...' (paths like '/etc/hosts' also \
+        match literally).";
     `P "Examples:";
     `Pre
       "  oq notes.org \".tree\"\n\
@@ -90,7 +120,9 @@ let man =
       \  oq notes.org \".tree | filter(.level <= 2) | map(.title)\"\n\
       \  oq notes.org \".headings | filter(.state == 'TODO') | map(.title)\"\n\
       \  oq notes.org \".section('Inbox', 6:8) | .text\"\n\
-      \  oq notes.org \".search('/release/i') | map(.title)\"";
+      \  oq notes.org \".section('Projects') | .todos\"\n\
+      \  oq notes.org \".search('/release/i') | map(.title)\"\n\
+      \  oq --non-zero --limit 20 notes/ \".search('oauth') | .length\"";
   ]
 
 let cmd =
@@ -106,7 +138,8 @@ let cmd =
   let info = Cmd.info "oq" ~doc ~man ~exits in
   let term =
     Term.(
-      const run $ strict_arg $ now_arg $ tz_arg $ input_path_arg $ query_arg)
+      const run $ strict_arg $ now_arg $ tz_arg $ limit_arg $ max_bytes_arg
+      $ non_zero_arg $ input_path_arg $ query_arg)
   in
   Cmd.v info term
 

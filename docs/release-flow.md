@@ -11,7 +11,7 @@ This runbook defines the required release order:
 ### 1.1 Prepare
 
 1. Ensure CI is green for `main`.
-2. Ensure CI `release-preflight` gate is green on both `ubuntu-latest` and `macos-14`.
+2. Ensure CI `release-preflight` gate is green on both `ubuntu-latest` and `macos-15`.
 3. Ensure `dune build` and `dune runtest` pass locally.
 4. Optionally rerun local release packaging checks:
    `opam exec -- dune build --profile release @install`,
@@ -31,7 +31,7 @@ git push origin v1.0.3
 The workflow builds release artifacts for:
 
 1. `ubuntu-latest` (`linux-x86_64`)
-2. `macos-14` (`darwin-arm64`)
+2. `macos-15` (`darwin-arm64`)
 
 Each asset is uploaded as:
 

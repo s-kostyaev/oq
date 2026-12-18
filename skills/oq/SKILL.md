@@ -28,8 +28,8 @@ Org files -> oq query -> structure in context -> reasoning -> answer
 # Structure and triage
 oq file.org .tree
 oq file.org ".headings | map(.title)"
-oq dir/ ".tree | .length"
-oq dir/ ".search('incident')"
+oq --non-zero --limit 20 dir/ ".tree | .length"
+oq --limit 20 dir/ ".search('incident')"
 
 # Tasks and dates
 oq tasks.org ".todos | map(.title)"
@@ -74,9 +74,9 @@ Do not change query text between retries unless correcting a specific error.
 
 ## Bounded Output Rules
 
-1. For potentially large results, run `| .length` first.
-2. Sample with `[0:10]` or stronger filters before requesting text.
-3. Return projected fields (`title`, `state`, `path`, `deadline`) before full section data.
+1. For potentially large results, run `| .length` first (add `--non-zero` in directory mode so non-matching files are omitted).
+2. Sample with `[0:10]`, `--limit N`, or `--max-bytes BYTES` before requesting text.
+3. Return projected heading fields (`title`, `state`, `path`, `start_line`, `end_line`) before full section data (use `.deadline(...)` / `.scheduled(...)` / `.closed(...)` as selectors, not heading fields).
 4. Extract `.text` only for the final, smallest possible target.
 
 ## Query Patterns
@@ -121,9 +121,9 @@ oq notes.org ".links | map(.target)"
 ### Directory scans with bounded output
 
 ```bash
-oq notes/ ".search('oauth') | .length"
-oq notes/ ".search('oauth')[0:10]"
-oq notes/ ".todos | filter(.state == 'NEXT') | map(.title)"
+oq --non-zero --limit 20 notes/ ".search('oauth') | .length"
+oq --limit 10 notes/ ".search('oauth')[0:10]"
+oq --limit 20 --max-bytes 16384 notes/ ".todos | filter(.state == 'NEXT') | map(.title)"
 ```
 
 Use `--strict` only when parse completeness is required:
@@ -143,8 +143,8 @@ oq notes/ ".search('incident') | .text"
 Good: count -> narrow -> extract
 
 ```bash
-oq notes/ ".search('incident') | .length"
-oq notes/ ".search('incident')[0:5] | map(.path)"
+oq --non-zero --limit 20 notes/ ".search('incident') | .length"
+oq --limit 10 notes/ ".search('incident')[0:5] | map(.path)"
 oq notes.org ".section('Incident Review', 120:176) | .text"
 ```
 
@@ -188,8 +188,8 @@ oq notes.org ".property('OWNER') | map(.value)"
 Locate references to OAuth across files:
 
 ```bash
-oq notes/ ".search('oauth') | .length"
-oq notes/ ".search('oauth')[0:10] | map(.path)"
+oq --non-zero --limit 20 notes/ ".search('oauth') | .length"
+oq --limit 10 notes/ ".search('oauth')[0:10] | map(.path)"
 ```
 
 ## Error Recovery
@@ -207,7 +207,7 @@ oq notes/ ".search('oauth')[0:10] | map(.path)"
 
 ## Output Discipline for Agents
 
-1. Prefer title/state/date/path fields over full section dumps.
+1. Prefer `title`/`state`/`path`/`start_line`/`end_line` fields over full section dumps.
 2. Extract `.text` only for the final, smallest possible target.
 3. Stop after sufficient evidence for the user task; avoid exploratory over-fetch.
-4. When many matches exist, return counts first (`.length`), then sample or filter.
+4. When many matches exist, return counts first (`--non-zero` with `| .length` in directory mode), then sample or filter with `--limit` / `--max-bytes`.

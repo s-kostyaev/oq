@@ -58,6 +58,70 @@ module Diagnostic = struct
       | [] -> sprintf "Hint: use .section(%S, <start>:<end>)" title
     in
     String.concat ~sep:"\n" (header :: candidate_lines @ [ hint ])
+  let section_span_not_found_error ~raw_title ~title ~requested_start
+      ~requested_end ~candidates =
+    let header =
+      sprintf "section not found for title %S with span %d:%d" raw_title
+        requested_start requested_end
+    in
+    match candidates with
+    | [] -> header
+    | { start_line; end_line; _ } :: _ ->
+        let candidate_lines =
+          List.map candidates ~f:(fun candidate ->
+              sprintf "  - %s (lines %d:%d)" candidate.title candidate.start_line
+                candidate.end_line)
+        in
+        let hint =
+          sprintf "Hint: use .section(%S, %d:%d)" title start_line end_line
+        in
+        String.concat ~sep:"\n" (header :: candidate_lines @ [ hint ])
+
+  let levenshtein left right =
+    let m = String.length left in
+    let n = String.length right in
+    let prev = Array.init (n + 1) ~f:Fn.id in
+    let curr = Array.create ~len:(n + 1) 0 in
+    for i = 1 to m do
+      curr.(0) <- i;
+      for j = 1 to n do
+        let cost = if Char.equal left.[i - 1] right.[j - 1] then 0 else 1 in
+        curr.(j) <-
+          Int.min
+            (Int.min (curr.(j - 1) + 1) (prev.(j) + 1))
+            (prev.(j - 1) + cost)
+      done;
+      Array.blit ~src:curr ~src_pos:0 ~dst:prev ~dst_pos:0 ~len:(n + 1)
+    done;
+    prev.(n)
+
+  let closest_match ~candidates target =
+    let lower_target = String.lowercase target in
+    let max_dist = Int.max 2 (String.length lower_target / 3) in
+    List.fold candidates ~init:None ~f:(fun best candidate ->
+        let dist = levenshtein lower_target (String.lowercase candidate) in
+        if dist > max_dist then best
+        else
+          match best with
+          | None -> Some (dist, candidate)
+          | Some (best_dist, best_cand) ->
+              if
+                dist < best_dist
+                || (dist = best_dist && String.compare candidate best_cand < 0)
+              then Some (dist, candidate)
+              else best)
+    |> Option.map ~f:snd
+
+  let format_unknown_with_allowed ~header ~name ~prefix ~allowed =
+    let sorted = List.sort allowed ~compare:String.compare in
+    let allowed_list =
+      List.map sorted ~f:(fun item -> prefix ^ item) |> String.concat ~sep:", "
+    in
+    match closest_match ~candidates:sorted name with
+    | Some suggestion ->
+        sprintf "%s (did you mean %s%s? allowed: %s)" header prefix suggestion
+          allowed_list
+    | None -> sprintf "%s (allowed: %s)" header allowed_list
 end
 
 module Ordering = struct
@@ -69,6 +133,7 @@ module Ordering = struct
 
   let normalize_relative_path relative_path =
     String.substr_replace_all relative_path ~pattern:"\\" ~with_:"/"
+    |> Unicode_nfc.normalize
 
   let compare_result_ref left right =
     let by_path =
@@ -108,9 +173,14 @@ module Org = struct
 
     let default = { open_states = [ "TODO" ]; done_states = [ "DONE" ] }
 
-    let is_known_state config state =
+    let is_open_state config state =
       List.mem config.open_states state ~equal:String.equal
-      || List.mem config.done_states state ~equal:String.equal
+
+    let is_done_state config state =
+      List.mem config.done_states state ~equal:String.equal
+
+    let is_known_state config state =
+      is_open_state config state || is_done_state config state
 
     let append_unique base extras =
       List.fold extras ~init:base ~f:(fun acc item ->
@@ -1490,27 +1560,6 @@ module Org = struct
                       };
                   })
       with
-      | Invalid_argument message when String.is_prefix message ~prefix:"line " ->
-          (match String.split message ~on:':' with
-          | line_prefix :: detail_parts ->
-              let line_text = String.drop_prefix line_prefix 5 in
-              let line = Int.of_string line_text in
-              let detail = String.concat ~sep:":" detail_parts |> String.strip in
-              Error
-                {
-                  path;
-                  reason = Diagnostic.Syntax_error;
-                  line = Some line;
-                  detail;
-                }
-          | _ ->
-              Error
-                {
-                  path;
-                  reason = Diagnostic.Internal_parser_error;
-                  line = None;
-                  detail = message;
-                })
       | exn ->
           Error
             {
@@ -1520,17 +1569,21 @@ module Org = struct
               detail = Exn.to_string exn;
             }
 
+  type file_error =
+    | Io_error of {
+        path : string;
+        detail : string;
+      }
+    | Parse_error of parse_error
+
   let parse_file path =
-    try parse_string ~path (In_channel.read_all path)
-    with
-    | Sys_error message ->
-        Error
-          {
-            path;
-            reason = Diagnostic.Internal_parser_error;
-            line = None;
-            detail = message;
-          }
+    match In_channel.read_all path with
+    | exception Sys_error message ->
+        Error (Io_error { path; detail = message })
+    | content -> (
+        match parse_string ~path:(Ordering.normalize_relative_path path) content with
+        | Ok doc -> Ok doc
+        | Error err -> Error (Parse_error err))
 end
 
 module Query = struct
@@ -1684,7 +1737,7 @@ module Query = struct
         String.sub state.query ~pos:start ~len:(state.index - start)
     | _ -> failf state "expected identifier"
 
-  let parse_string_literal state =
+  let parse_string_literal ?(preserve_slash_escape = false) state =
     skip_whitespace state;
     let quote =
       match peek_char state with
@@ -1709,20 +1762,19 @@ module Query = struct
           | None -> failf state "unterminated escape sequence in string literal"
           | Some escaped ->
               advance state;
-              let resolved =
-                match escaped with
-                | '\\' -> '\\'
-                | '/' -> '/'
-                | 'n' -> '\n'
-                | 'r' -> '\r'
-                | 't' -> '\t'
-                | '"' -> '"'
-                | '\'' -> '\''
-                | other ->
-                    failf state
-                      "unsupported escape sequence \\%C in string literal" other
-              in
-              Buffer.add_char buffer resolved;
+              (match escaped with
+              | '/' when preserve_slash_escape ->
+                  Buffer.add_string buffer "\\/"
+              | '\\' -> Buffer.add_char buffer '\\'
+              | '/' -> Buffer.add_char buffer '/'
+              | 'n' -> Buffer.add_char buffer '\n'
+              | 'r' -> Buffer.add_char buffer '\r'
+              | 't' -> Buffer.add_char buffer '\t'
+              | '"' -> Buffer.add_char buffer '"'
+              | '\'' -> Buffer.add_char buffer '\''
+              | other ->
+                  failf state
+                    "unsupported escape sequence \\%C in string literal" other);
               loop ())
       | Some char ->
           advance state;
@@ -1918,27 +1970,33 @@ module Query = struct
         Ast.Predicate_compare { left; op; right }
     | None -> Ast.Predicate_value left
 
-  let parse_selector_arg state =
+  let parse_selector_arg ~preserve_slash_escape state =
     skip_whitespace state;
-    let checkpoint = state.index in
-    match try_parse_signed_int state with
-    | Some first ->
-        skip_whitespace state;
-        if consume_char state ':' then
-          (match try_parse_signed_int state with
-          | Some second -> Ast.Span_arg (first, second)
-          | None -> failf state "expected end line after ':' in span argument")
-        else (
-          state.index <- checkpoint;
-          Ast.Expr_arg (parse_expr state))
-    | None -> Ast.Expr_arg (parse_expr state)
+    match peek_char state with
+    | Some ('\'' | '"') when preserve_slash_escape ->
+        let text = parse_string_literal ~preserve_slash_escape:true state in
+        Ast.Expr_arg (Ast.Literal (Ast.String text))
+    | _ -> (
+        let checkpoint = state.index in
+        match try_parse_signed_int state with
+        | Some first ->
+            skip_whitespace state;
+            if consume_char state ':' then
+              (match try_parse_signed_int state with
+              | Some second -> Ast.Span_arg (first, second)
+              | None ->
+                  failf state "expected end line after ':' in span argument")
+            else (
+              state.index <- checkpoint;
+              Ast.Expr_arg (parse_expr state))
+        | None -> Ast.Expr_arg (parse_expr state))
 
-  let parse_selector_args state =
+  let parse_selector_args ~preserve_slash_escape state =
     skip_whitespace state;
     if consume_char state ')' then []
     else
       let rec gather acc =
-        let arg = parse_selector_arg state in
+        let arg = parse_selector_arg ~preserve_slash_escape state in
         skip_whitespace state;
         if consume_char state ',' then gather (arg :: acc)
         else (
@@ -1971,31 +2029,117 @@ module Query = struct
         "tags";
       ]
 
+  let unknown_selector_message name =
+    Diagnostic.format_unknown_with_allowed
+      ~header:(sprintf "unknown selector .%s" name)
+      ~name ~prefix:"." ~allowed:(Set.to_list selector_set)
+
   let regex_flag_set = Char.Set.of_list [ 'i'; 'm'; 's' ]
 
-  let validate_regex_pattern_string state raw =
-    if not (String.is_prefix raw ~prefix:"/") then ()
+  type search_spec =
+    | Literal of string
+    | Regex of {
+        pattern : string;
+        flags : string;
+      }
+
+  let unescape_slashes text =
+    let len = String.length text in
+    let buf = Buffer.create len in
+    let rec loop i =
+      if i >= len then Buffer.contents buf
+      else if
+        Char.equal text.[i] '\\'
+        && i + 1 < len
+        && Char.equal text.[i + 1] '/'
+      then (
+        Buffer.add_char buf '/';
+        loop (i + 2))
+      else (
+        Buffer.add_char buf text.[i];
+        loop (i + 1))
+    in
+    loop 0
+
+  let looks_like_regex_flags flags =
+    let len = String.length flags in
+    len >= 1
+    && String.for_all flags ~f:Char.is_alpha
+    && (len <= 2
+       || String.for_all flags ~f:(fun c ->
+              Char.is_lowercase c && String.contains "imsguxydv" c))
+
+  let parse_search_spec raw =
+    if String.is_prefix raw ~prefix:"\\/" then
+      Ok (Literal (unescape_slashes (String.drop_prefix raw 1)))
+    else if not (String.is_prefix raw ~prefix:"/") then
+      Ok (Literal (unescape_slashes raw))
     else
-      match String.rsplit2 raw ~on:'/' with
-      | Some (prefix, flags) when String.is_prefix prefix ~prefix:"/" ->
-          let pattern = String.drop_prefix prefix 1 in
-          let seen_flags = Char.Hash_set.create () in
-          String.iter flags ~f:(fun flag ->
-              if not (Set.mem regex_flag_set flag) then
-                failf state
-                  "unsupported regex flags %S (allowed: i,m,s)" flags
-              else if Hash_set.mem seen_flags flag then
-                failf state "duplicate regex flag %C in %S" flag flags
-              else Hash_set.add seen_flags flag);
-          (try
-             ignore (Re2.create_exn pattern : Re2.t)
-           with
-          | exn ->
-              failf state "malformed regex pattern-string %S: %s" raw
-                (Exn.to_string exn))
-      | _ ->
-          failf state
-            "malformed regex pattern-string %S (expected /pattern/flags)" raw
+      let len = String.length raw in
+      let buf = Buffer.create len in
+      let rec scan i =
+        if i >= len then None
+        else
+          let c = raw.[i] in
+          if Char.equal c '\\' && i + 1 < len then
+            let next = raw.[i + 1] in
+            if Char.equal next '/' then (
+              Buffer.add_char buf '/';
+              scan (i + 2))
+            else (
+              Buffer.add_char buf '\\';
+              Buffer.add_char buf next;
+              scan (i + 2))
+          else if Char.equal c '/' then
+            Some (Buffer.contents buf, String.drop_prefix raw (i + 1))
+          else (
+            Buffer.add_char buf c;
+            scan (i + 1))
+      in
+      match scan 1 with
+      | None ->
+          Error
+            (sprintf
+               "malformed regex pattern-string %S (expected /pattern/flags; \
+                for literal search starting with '/', escape the leading slash \
+                as '\\/...')"
+               raw)
+      | Some (pattern, flags) ->
+          let all_valid_flags =
+            String.for_all flags ~f:(fun c -> Set.mem regex_flag_set c)
+          in
+          if all_valid_flags then (
+            let seen_flags = Char.Hash_set.create () in
+            let dup =
+              String.find flags ~f:(fun flag ->
+                  if Hash_set.mem seen_flags flag then true
+                  else (
+                    Hash_set.add seen_flags flag;
+                    false))
+            in
+            match dup with
+            | Some flag ->
+                Error (sprintf "duplicate regex flag %C in %S" flag flags)
+            | None -> (
+                try
+                  ignore (Re2.create_exn pattern : Re2.t);
+                  Ok (Regex { pattern; flags })
+                with exn ->
+                  Error
+                    (sprintf "malformed regex pattern-string %S: %s" raw
+                       (Exn.to_string exn))))
+          else if looks_like_regex_flags flags then
+            Error
+              (sprintf
+                 "unsupported regex flags %S (allowed: i,m,s; for literal \
+                  search escape the leading slash as '\\/...')"
+                 flags)
+          else Ok (Literal (unescape_slashes raw))
+
+  let validate_regex_pattern_string state raw =
+    match parse_search_spec raw with
+    | Ok _ -> ()
+    | Error message -> failf state "%s" message
 
   let arg_to_string = function
     | Ast.Expr_arg _ -> "expression"
@@ -2069,15 +2213,19 @@ module Query = struct
     | "sections" | "links" | "tables" | "text" | "length" | "todos" | "done"
     | "properties" | "tags" ->
         ensure_no_args state selector args
-    | _ -> failf state "unknown selector .%s" selector
+    | _ -> failf state "%s" (unknown_selector_message selector)
 
   let parse_selector_stage state =
     expect_char state '.';
     let name = parse_identifier state in
-    if not (Set.mem selector_set name) then failf state "unknown selector .%s" name;
+    if not (Set.mem selector_set name) then
+      failf state "%s" (unknown_selector_message name);
     skip_whitespace state;
+    let preserve_slash_escape = String.equal name "search" in
     let args =
-      if consume_char state '(' then parse_selector_args state else []
+      if consume_char state '(' then
+        parse_selector_args ~preserve_slash_escape state
+      else []
     in
     validate_selector_args state name args;
     Ast.Selector { name; args }
@@ -2201,8 +2349,11 @@ module Eval = struct
     | Eval_error of string
 
   exception Failure of string
+  exception Section_not_found of string
 
   let failf fmt = Printf.ksprintf (fun message -> raise (Failure message)) fmt
+  let missf fmt =
+    Printf.ksprintf (fun message -> raise (Section_not_found message)) fmt
 
   module Value = struct
     type section = {
@@ -2392,7 +2543,7 @@ module Eval = struct
       date_context : Date_context.t;
     }
 
-    let create ?now ?tz doc =
+    let create_with_context ~date_context doc =
       let heading_by_id = Int.Table.create () in
       List.iter doc.index.headings ~f:(fun heading ->
           Hashtbl.set heading_by_id ~key:heading.id ~data:heading);
@@ -2400,8 +2551,12 @@ module Eval = struct
         doc;
         section_text_by_heading = Int.Table.create ();
         heading_by_id;
-        date_context = Date_context.create ?now ?tz ();
+        date_context;
       }
+
+    let create ?now ?tz doc =
+      let date_context = Date_context.create ?now ?tz () in
+      create_with_context ~date_context doc
 
     let text_for_span doc (span : Org.Span.t) =
       let start_index = Int.max 0 (span.start_line - 1) in
@@ -2502,12 +2657,88 @@ module Eval = struct
     | Org.Bracket -> "bracket"
     | Org.Plain -> "plain"
 
+  let source_fields = [ "path"; "start_line"; "end_line" ]
+
+  let heading_fields =
+    [
+      "id";
+      "level";
+      "raw_title";
+      "title";
+      "state";
+      "priority";
+      "tags";
+      "path";
+      "start_line";
+      "end_line";
+      "text";
+    ]
+
+  let section_fields =
+    "source_start_line" :: "source_end_line" :: heading_fields
+
+  let property_fields =
+    [
+      "key";
+      "value";
+      "heading_id";
+      "heading_title";
+      "text";
+      "path";
+      "start_line";
+      "end_line";
+    ]
+
+  let planning_fields =
+    [
+      "kind";
+      "value";
+      "heading_id";
+      "heading_title";
+      "text";
+      "path";
+      "start_line";
+      "end_line";
+    ]
+
+  let block_fields =
+    [ "kind"; "language"; "heading_id"; "text"; "path"; "start_line"; "end_line" ]
+
+  let link_fields =
+    [
+      "kind";
+      "target";
+      "description";
+      "heading_id";
+      "text";
+      "path";
+      "start_line";
+      "end_line";
+    ]
+
+  let table_fields =
+    [
+      "rows";
+      "row_count";
+      "heading_id";
+      "text";
+      "path";
+      "start_line";
+      "end_line";
+    ]
+
+  let unknown_field_error ~type_label ~allowed field =
+    failf "%s"
+      (Diagnostic.format_unknown_with_allowed
+         ~header:(sprintf "unknown field .%s for %s" field type_label)
+         ~name:field ~prefix:"." ~allowed)
+
   let source_field_value (source : Org.Source_ref.t) field =
     match field with
     | "path" -> Value.String source.path
     | "start_line" -> Value.Int source.span.start_line
     | "end_line" -> Value.Int source.span.end_line
-    | _ -> failf "unknown source field .%s" field
+    | _ -> unknown_field_error ~type_label:"source" ~allowed:source_fields field
 
   let heading_by_id runtime heading_id =
     Hashtbl.find_exn runtime.Runtime.heading_by_id heading_id
@@ -2559,7 +2790,8 @@ module Eval = struct
         | _ -> (title, None))
     | _ -> (title, None)
 
-  let heading_field_value runtime (heading : Org.heading) field =
+  let heading_field_value ?(type_label = "heading")
+      ?(allowed = heading_fields) runtime (heading : Org.heading) field =
     match field with
     | "id" -> Value.Int heading.id
     | "level" -> Value.Int heading.level
@@ -2578,7 +2810,7 @@ module Eval = struct
     | "start_line" -> Value.Int heading.section_source.span.start_line
     | "end_line" -> Value.Int heading.section_source.span.end_line
     | "text" -> Value.String (Runtime.section_text runtime heading)
-    | _ -> failf "unknown field .%s for heading" field
+    | _ -> unknown_field_error ~type_label ~allowed field
 
   let field_value runtime value field =
     let property_field_value (property : Org.property) =
@@ -2594,7 +2826,9 @@ module Eval = struct
             (Runtime.text_for_span runtime.Runtime.doc property.source.span)
       | "path" | "start_line" | "end_line" ->
           source_field_value property.source field
-      | _ -> failf "unknown field .%s for property" field
+      | _ ->
+          unknown_field_error ~type_label:"property" ~allowed:property_fields
+            field
     in
     let planning_field_value (planning : Org.planning_entry) =
       match field with
@@ -2609,7 +2843,9 @@ module Eval = struct
             (Runtime.text_for_span runtime.Runtime.doc planning.source.span)
       | "path" | "start_line" | "end_line" ->
           source_field_value planning.source field
-      | _ -> failf "unknown field .%s for planning" field
+      | _ ->
+          unknown_field_error ~type_label:"planning" ~allowed:planning_fields
+            field
     in
     let block_field_value (block : Org.block) =
       match field with
@@ -2626,7 +2862,7 @@ module Eval = struct
           Value.String (Runtime.text_for_span runtime.Runtime.doc block.source.span)
       | "path" | "start_line" | "end_line" ->
           source_field_value block.source field
-      | _ -> failf "unknown field .%s for block" field
+      | _ -> unknown_field_error ~type_label:"block" ~allowed:block_fields field
     in
     let link_field_value (link : Org.link) =
       match field with
@@ -2644,7 +2880,7 @@ module Eval = struct
           Value.String (Runtime.text_for_span runtime.Runtime.doc link.source.span)
       | "path" | "start_line" | "end_line" ->
           source_field_value link.source field
-      | _ -> failf "unknown field .%s for link" field
+      | _ -> unknown_field_error ~type_label:"link" ~allowed:link_fields field
     in
     let table_field_value (table : Org.table) =
       match field with
@@ -2661,13 +2897,15 @@ module Eval = struct
           Value.String (Runtime.text_for_span runtime.Runtime.doc table.source.span)
       | "path" | "start_line" | "end_line" ->
           source_field_value table.source field
-      | _ -> failf "unknown field .%s for table" field
+      | _ -> unknown_field_error ~type_label:"table" ~allowed:table_fields field
     in
     let section_field_value (section : Value.section) =
       match field with
       | "source_start_line" -> Value.Int section.source.span.start_line
       | "source_end_line" -> Value.Int section.source.span.end_line
-      | _ -> heading_field_value runtime section.heading field
+      | _ ->
+          heading_field_value ~type_label:"section" ~allowed:section_fields
+            runtime section.heading field
     in
     match value with
     | Value.Heading heading -> heading_field_value runtime heading field
@@ -2678,7 +2916,9 @@ module Eval = struct
     | Value.Block block -> block_field_value block
     | Value.Link link -> link_field_value link
     | Value.Table table -> table_field_value table
-    | _ -> failf "unknown field .%s for %s" field (type_name value)
+    | _ ->
+        failf "unknown field .%s for %s (type %s has no fields)" field
+          (type_name value) (type_name value)
 
   let float_of_numeric = function
     | Value.Int value -> Float.of_int value
@@ -2757,14 +2997,6 @@ module Eval = struct
     let options = { Re2.Options.default with case_sensitive = false } in
     Re2.create_exn ~options (Re2.escape pattern)
 
-  let parse_regex_literal raw =
-    if not (String.is_prefix raw ~prefix:"/") then None
-    else
-      match String.rsplit2 raw ~on:'/' with
-      | Some (prefix, flags) when String.is_prefix prefix ~prefix:"/" ->
-          Some (String.drop_prefix prefix 1, flags)
-      | _ -> None
-
   let timestamp_time_pattern =
     Re2.create_exn
       "^[0-9]{2}:[0-9]{2}(?::[0-9]{2})?(?:-[0-9]{2}:[0-9]{2}(?::[0-9]{2})?)?$"
@@ -2824,20 +3056,106 @@ module Eval = struct
         | [] -> None)
 
   let heading_is_done doc (heading : Org.heading) =
-    match heading.todo_keyword with
-    | None -> false
-    | Some state ->
-        List.mem doc.todo_config.done_states state ~equal:String.equal
+    Option.exists heading.todo_keyword
+      ~f:(Org.Todo_config.is_done_state doc.todo_config)
 
   let heading_is_open doc (heading : Org.heading) =
-    match heading.todo_keyword with
-    | None -> false
-    | Some state ->
-        List.mem doc.todo_config.open_states state ~equal:String.equal
+    Option.exists heading.todo_keyword
+      ~f:(Org.Todo_config.is_open_state doc.todo_config)
 
-  let heading_values_from_id_set doc id_set =
-    doc.index.headings
-    |> List.filter ~f:(fun heading -> Hash_set.mem id_set heading.id)
+  type selector_scope = {
+    headings : Org.heading list;
+    properties : Org.property list;
+    planning : Org.planning_entry list;
+    blocks : Org.block list;
+    links : Org.link list;
+    tables : Org.table list;
+  }
+
+  let scope_from_heading_ids (doc : Org.t) id_set =
+    let in_scope heading_id = Hash_set.mem id_set heading_id in
+    let in_scope_opt = function
+      | Some heading_id -> in_scope heading_id
+      | None -> false
+    in
+    {
+      headings =
+        List.filter doc.index.headings ~f:(fun h -> in_scope h.id);
+      properties =
+        List.filter doc.index.properties ~f:(fun p -> in_scope p.heading_id);
+      planning =
+        List.filter doc.index.planning ~f:(fun p -> in_scope p.heading_id);
+      blocks =
+        List.filter doc.index.blocks ~f:(fun b -> in_scope_opt b.heading_id);
+      links =
+        List.filter doc.index.links ~f:(fun l -> in_scope_opt l.heading_id);
+      tables =
+        List.filter doc.index.tables ~f:(fun t -> in_scope_opt t.heading_id);
+    }
+
+  let add_section_subtree_ids (doc : Org.t) id_set (section : Value.section) =
+    let start_line = section.source.span.start_line in
+    let end_line = section.source.span.end_line in
+    List.iter doc.index.headings ~f:(fun h ->
+        if
+          h.source.span.start_line >= start_line
+          && h.source.span.start_line <= end_line
+        then Hash_set.add id_set h.id)
+
+  let scope_of_current ~selector (doc : Org.t) current =
+    match current with
+    | Value.Document _ ->
+        {
+          headings = doc.index.headings;
+          properties = doc.index.properties;
+          planning = doc.index.planning;
+          blocks = doc.index.blocks;
+          links = doc.index.links;
+          tables = doc.index.tables;
+        }
+    | Value.Section section ->
+        let id_set = Int.Hash_set.create () in
+        add_section_subtree_ids doc id_set section;
+        scope_from_heading_ids doc id_set
+    | Value.Heading heading | Value.Tree_heading heading ->
+        let id_set = Int.Hash_set.create () in
+        Hash_set.add id_set heading.id;
+        scope_from_heading_ids doc id_set
+    | Value.List [] ->
+        {
+          headings = [];
+          properties = [];
+          planning = [];
+          blocks = [];
+          links = [];
+          tables = [];
+        }
+    | Value.List items ->
+        let id_set = Int.Hash_set.create () in
+        List.iter items ~f:(function
+            | Value.Section section ->
+                add_section_subtree_ids doc id_set section
+            | Value.Heading heading | Value.Tree_heading heading ->
+                Hash_set.add id_set heading.id
+            | other ->
+                failf
+                  "wrong type: .%s cannot run after list containing %s \
+                   (expected document, section, heading, or list of \
+                   sections/headings). Hint: run .%s before map(...) or on a \
+                   section/heading selection"
+                  selector (type_name other) selector);
+        scope_from_heading_ids doc id_set
+    | other ->
+        failf
+          "wrong type: .%s cannot run after %s (expected document, section, \
+           heading, or list of sections/headings). Hint: run .%s on the \
+           document or pipe from .section(...) / .headings"
+          selector (type_name other) selector
+
+  let heading_values_from_id_set headings id_set =
+    headings
+    |> List.filter ~f:(fun (heading : Org.heading) ->
+           Hash_set.mem id_set heading.id)
     |> List.map ~f:(fun heading -> Value.Heading heading)
 
   let rec eval_expr runtime current = function
@@ -2889,33 +3207,37 @@ module Eval = struct
 
   let apply_selector runtime ({ Ast.name; args } : Ast.selector) current =
     let doc = runtime.Runtime.doc in
+    let scoped () = scope_of_current ~selector:name doc current in
     match name with
     | "tree" ->
-        let headings = doc.index.headings in
+        let scope = scoped () in
         let selected =
           match args with
-          | [] -> headings
+          | [] -> scope.headings
           | _ -> failf ".%s does not take arguments" name
         in
         Value.List
           (List.map selected ~f:(fun heading -> Value.Tree_heading heading))
     | "headings" ->
-        let headings = doc.index.headings in
+        let scope = scoped () in
         let selected =
           match args with
-          | [] -> headings
+          | [] -> scope.headings
           | [ arg ] ->
               let max_level = selector_arg_int_exn name 1 arg in
               if max_level < 1 then
                 failf ".%s expects a positive level when an argument is provided"
                   name;
-              List.filter headings ~f:(fun heading -> heading.level <= max_level)
+              List.filter scope.headings ~f:(fun heading ->
+                  heading.level <= max_level)
           | _ -> failf ".%s expects at most one argument" name
         in
         Value.List (List.map selected ~f:(fun heading -> Value.Heading heading))
     | "sections" ->
-        Value.List (List.map doc.index.headings ~f:section_of_heading)
+        let scope = scoped () in
+        Value.List (List.map scope.headings ~f:section_of_heading)
     | "section" ->
+        let scope = scoped () in
         let raw_title =
           match args with
           | first :: _ -> selector_arg_string_exn name 1 first
@@ -2933,7 +3255,7 @@ module Eval = struct
           | Some level -> Int.equal heading.level level
         in
         let has_title_match title =
-          List.exists doc.index.headings ~f:(fun (heading : Org.heading) ->
+          List.exists scope.headings ~f:(fun (heading : Org.heading) ->
               String.equal heading.title title
               && level_matches_requested heading)
         in
@@ -2945,7 +3267,7 @@ module Eval = struct
           | None -> (title_without_span, None)
         in
         let matches =
-          List.filter doc.index.headings ~f:(fun (heading : Org.heading) ->
+          List.filter scope.headings ~f:(fun (heading : Org.heading) ->
               String.equal heading.title title
               && level_matches_requested heading)
         in
@@ -2958,7 +3280,7 @@ module Eval = struct
         (match requested_span with
         | None -> (
             match matches with
-            | [] -> failf "section not found for title %S" raw_title
+            | [] -> missf "section not found for title %S" raw_title
             | [ heading ] -> section_of_heading heading
             | candidates ->
                 let formatted =
@@ -2976,60 +3298,72 @@ module Eval = struct
             (match disambiguated with
             | Some heading -> section_of_heading heading
             | None ->
-                failf "section not found for title %S with span %d:%d" raw_title
-                  requested_start requested_end)
+                let formatted =
+                  List.map matches ~f:canonical_section_candidate
+                in
+                missf "%s"
+                  (Diagnostic.section_span_not_found_error ~raw_title ~title
+                     ~requested_start ~requested_end ~candidates:formatted))
         )
     | "section_contains" ->
+        let scope = scoped () in
         let term =
           match args with
           | [ arg ] -> selector_arg_string_exn name 1 arg
           | _ -> failf ".section_contains expects exactly 1 argument"
         in
-        doc.index.headings
+        scope.headings
         |> List.filter ~f:(fun heading ->
                String.is_substring heading.title ~substring:term)
         |> List.map ~f:section_of_heading |> fun values -> Value.List values
     | "search" ->
+        let scope = scoped () in
         let raw =
           match args with
           | [ arg ] -> selector_arg_string_exn name 1 arg
           | _ -> failf ".search expects exactly 1 argument"
         in
         let matcher =
-          match parse_regex_literal raw with
-          | Some (pattern, flags) ->
+          match Query.parse_search_spec raw with
+          | Ok (Query.Regex { pattern; flags }) ->
               let regex = compile_regex pattern flags in
               fun text -> Re2.matches regex text
-          | None ->
-              let regex = compile_literal_search raw in
+          | Ok (Query.Literal literal) ->
+              let regex = compile_literal_search literal in
               fun text -> Re2.matches regex text
+          | Error message -> failf "%s" message
         in
         let matched =
-          List.filter doc.index.headings ~f:(fun heading ->
+          List.filter scope.headings ~f:(fun heading ->
               matcher (Runtime.section_text runtime heading))
         in
         Value.List (List.map matched ~f:section_of_heading)
     | "todos" ->
-        let selected = List.filter doc.index.headings ~f:(heading_is_open doc) in
+        let scope = scoped () in
+        let selected = List.filter scope.headings ~f:(heading_is_open doc) in
         Value.List (List.map selected ~f:(fun heading -> Value.Heading heading))
     | "done" ->
-        let selected = List.filter doc.index.headings ~f:(heading_is_done doc) in
+        let scope = scoped () in
+        let selected = List.filter scope.headings ~f:(heading_is_done doc) in
         Value.List (List.map selected ~f:(fun heading -> Value.Heading heading))
     | "properties" ->
+        let scope = scoped () in
         Value.List
-          (List.map doc.index.properties ~f:(fun property -> Value.Property property))
+          (List.map scope.properties ~f:(fun property -> Value.Property property))
     | "property" ->
+        let scope = scoped () in
         let key =
           match args with
           | [ arg ] -> selector_arg_string_exn name 1 arg
           | _ -> failf ".property expects exactly 1 argument"
         in
         let selected =
-          List.filter doc.index.properties ~f:(fun property ->
+          List.filter scope.properties ~f:(fun property ->
               String.Caseless.equal property.key key)
         in
         Value.List (List.map selected ~f:(fun property -> Value.Property property))
     | "scheduled" | "deadline" | "closed" ->
+        let scope = scoped () in
         let planning_kind =
           match name with
           | "scheduled" -> Org.Scheduled
@@ -3050,7 +3384,7 @@ module Eval = struct
         in
         let date_context = runtime.Runtime.date_context in
         let entries =
-          List.filter doc.index.planning ~f:(fun entry ->
+          List.filter scope.planning ~f:(fun entry ->
               Poly.equal entry.kind planning_kind)
         in
         let matched_entries =
@@ -3083,11 +3417,12 @@ module Eval = struct
         let heading_ids = Int.Hash_set.create () in
         List.iter matched_entries ~f:(fun entry ->
             Hash_set.add heading_ids entry.heading_id);
-        Value.List (heading_values_from_id_set doc heading_ids)
+        Value.List (heading_values_from_id_set scope.headings heading_ids)
     | "tags" ->
+        let scope = scoped () in
         let seen = String.Hash_set.create () in
         let tags =
-          List.concat_map doc.index.headings ~f:(fun heading -> heading.tags)
+          List.concat_map scope.headings ~f:(fun heading -> heading.tags)
           |> List.filter ~f:(fun tag ->
                  if Hash_set.mem seen tag then false
                  else (
@@ -3096,6 +3431,7 @@ module Eval = struct
         in
         Value.List (List.map tags ~f:(fun tag -> Value.String tag))
     | "code" ->
+        let scope = scoped () in
         let language_filter =
           match args with
           | [] -> None
@@ -3103,7 +3439,7 @@ module Eval = struct
           | _ -> failf ".code expects at most 1 argument"
         in
         let selected =
-          List.filter doc.index.blocks ~f:(fun block ->
+          List.filter scope.blocks ~f:(fun block ->
               Poly.equal block.kind Org.Src
               &&
               match language_filter with
@@ -3115,9 +3451,11 @@ module Eval = struct
         in
         Value.List (List.map selected ~f:(fun block -> Value.Block block))
     | "links" ->
-        Value.List (List.map doc.index.links ~f:(fun link -> Value.Link link))
+        let scope = scoped () in
+        Value.List (List.map scope.links ~f:(fun link -> Value.Link link))
     | "tables" ->
-        Value.List (List.map doc.index.tables ~f:(fun table -> Value.Table table))
+        let scope = scoped () in
+        Value.List (List.map scope.tables ~f:(fun table -> Value.Table table))
     | "text" -> (
         let text_of_value value =
           match value with
@@ -3172,7 +3510,7 @@ module Eval = struct
         | Value.String text -> Value.Int (String.length text)
         | value ->
             failf "wrong type: .length is not supported for %s" (type_name value))
-    | _ -> failf "unknown selector .%s" name
+    | _ -> failf "%s" (Query.unknown_selector_message name)
 
   let apply_index values raw_index =
     let length = List.length values in
@@ -3236,19 +3574,24 @@ module Eval = struct
     in
     List.fold postfixes ~init:base ~f:(apply_postfix runtime)
 
-  let eval ?now ?tz ~doc stages =
-    let runtime = Runtime.create ?now ?tz doc in
+  let eval_with_context ~date_context ~doc stages =
+    let runtime = Runtime.create_with_context ~date_context doc in
     List.fold stages ~init:(Value.Document doc) ~f:(fun current stage ->
         apply_stage runtime stage current)
+
+  let eval ?now ?tz ~doc stages =
+    let date_context = Date_context.create ?now ?tz () in
+    eval_with_context ~date_context ~doc stages
 
   let run ?now ?tz ~doc query =
     match Query.parse query with
     | Error error -> Error (Query_parse_error error)
     | Ok stages -> (
         try Ok (eval ?now ?tz ~doc stages) with
-        | Failure message -> Error (Eval_error message))
+        | Failure message | Section_not_found message ->
+            Error (Eval_error message))
 
-  let render_scalar = function
+  let rec render_scalar = function
     | Value.String text -> text
     | Value.Int value -> Int.to_string value
     | Value.Float value -> Float.to_string value
@@ -3293,16 +3636,30 @@ module Eval = struct
         sprintf "table rows=%d (lines %d:%d)" (List.length table.rows)
           table.source.span.start_line table.source.span.end_line
     | Value.Document doc -> sprintf "Document(%s)" doc.path
-    | Value.List _ -> failf "internal error: expected scalar value for rendering"
+    | Value.List items ->
+        sprintf "[%s]"
+          (List.map items ~f:render_scalar |> String.concat ~sep:", ")
 
   let render_text value =
     match value with
-    | Value.List values -> List.map values ~f:render_scalar |> String.concat ~sep:"\n"
+    | Value.List values ->
+        List.map values ~f:render_scalar |> String.concat ~sep:"\n"
     | _ -> render_scalar value
+
+  let run_stages_text ~date_context ~doc stages =
+    try
+      let value = eval_with_context ~date_context ~doc stages in
+      let text = render_text value in
+      Ok (value, text)
+    with
+    | Section_not_found message -> Error (`Miss message)
+    | Failure message -> Error (`Error message)
 
   let run_text ?now ?tz ~doc query =
     match run ?now ?tz ~doc query with
-    | Ok value -> Ok (render_text value)
+    | Ok value -> (
+        try Ok (render_text value)
+        with Failure message -> Error message)
     | Error (Query_parse_error { message; position }) ->
         Error (sprintf "query parse error at %d: %s" position message)
     | Error (Eval_error message) -> Error message
@@ -3470,7 +3827,14 @@ module Cli = struct
     strict : bool;
     now : string option;
     tz : string option;
+    limit : int option;
+    max_bytes : int option;
+    non_zero : bool;
   }
+
+  let make_request ?query ?(strict = false) ?now ?tz ?limit ?max_bytes
+      ?(non_zero = false) input_path =
+    { input_path; query; strict; now; tz; limit; max_bytes; non_zero }
 
   type outcome = {
     stdout : string option;
@@ -3487,15 +3851,43 @@ module Cli = struct
     if String.is_prefix message ~prefix:"Error:" then message
     else Diagnostic.error message
 
-  let has_org_extension path =
-    String.is_suffix (String.lowercase path) ~suffix:".org"
+  let strip_error_prefix message =
+    let trimmed = String.strip message in
+    match String.chop_prefix trimmed ~prefix:"Error:" with
+    | Some rest -> String.lstrip rest
+    | None -> trimmed
+
+  let truncate_utf8_bytes text max_bytes =
+    let len = String.length text in
+    if len <= max_bytes then text
+    else if max_bytes <= 0 then ""
+    else
+      let rec backtrack idx =
+        if idx <= 0 then 0
+        else
+          let byte = Char.to_int text.[idx] in
+          if byte land 0xC0 = 0x80 then backtrack (idx - 1) else idx
+      in
+      let cut = backtrack max_bytes in
+      String.prefix text cut
 
   let render_file_summary (doc : Org.t) =
+    let open_todos =
+      List.count doc.index.headings ~f:(fun heading ->
+          Option.exists heading.todo_keyword
+            ~f:(Org.Todo_config.is_open_state doc.todo_config))
+    in
+    let done_todos =
+      List.count doc.index.headings ~f:(fun heading ->
+          Option.exists heading.todo_keyword
+            ~f:(Org.Todo_config.is_done_state doc.todo_config))
+    in
     String.concat ~sep:"\n"
       [
         sprintf "path=%s" doc.path;
         sprintf "headings=%d" (List.length doc.index.headings);
-        sprintf "todos=%d" (List.length doc.index.todos);
+        sprintf "todos=%d" open_todos;
+        sprintf "done=%d" done_todos;
         sprintf "lines=%d" doc.line_count;
       ]
 
@@ -3507,6 +3899,16 @@ module Cli = struct
         sprintf "parse_failed=%d" counters.parse_failed;
         sprintf "skipped_hidden=%d" counters.skipped_hidden;
         sprintf "skipped_symlink=%d" counters.skipped_symlink;
+      ]
+
+  let render_directory_summary_truncated (counters : Directory.counters) ~shown
+      ~total =
+    String.concat ~sep:"\n"
+      [
+        render_directory_summary counters;
+        "truncated=true";
+        sprintf "shown_groups=%d" shown;
+        sprintf "total_groups=%d" total;
       ]
 
   let indent_block text =
@@ -3522,40 +3924,128 @@ module Cli = struct
     | [] -> summary
     | _ -> summary ^ "\n\n" ^ String.concat ~sep:"\n\n" grouped_results
 
-  let run_query ?now ?tz ~(doc : Org.t) query =
-    Eval.run_text ?now ?tz ~doc query
+  let bound_directory_output ~counters ~limit ~max_bytes all_groups =
+    let total_groups = List.length all_groups in
+    let limited_groups, hit_limit =
+      match limit with
+      | Some n when total_groups > n -> (List.take all_groups n, true)
+      | _ -> (all_groups, false)
+    in
+    let untruncated =
+      render_directory_output ~counters ~grouped_results:limited_groups
+    in
+    let hit_max_bytes_initial =
+      match max_bytes with
+      | Some mb -> String.length untruncated > mb
+      | None -> false
+    in
+    if (not hit_limit) && not hit_max_bytes_initial then (untruncated, None)
+    else
+      let shown_groups, hit_max_bytes =
+        match max_bytes with
+        | None -> (limited_groups, false)
+        | Some mb ->
+            let rec pick acc count body_len = function
+              | [] -> (List.rev acc, false)
+              | group :: rest ->
+                  let next_count = count + 1 in
+                  let header =
+                    render_directory_summary_truncated counters
+                      ~shown:next_count ~total:total_groups
+                  in
+                  let next_body_len =
+                    if count = 0 then String.length group
+                    else body_len + 2 + String.length group
+                  in
+                  let total_len = String.length header + 2 + next_body_len in
+                  if total_len <= mb then
+                    pick (group :: acc) next_count next_body_len rest
+                  else (List.rev acc, true)
+            in
+            pick [] 0 0 limited_groups
+      in
+      let shown_count = List.length shown_groups in
+      let header =
+        render_directory_summary_truncated counters ~shown:shown_count
+          ~total:total_groups
+      in
+      let stdout =
+        match shown_groups with
+        | [] -> header
+        | _ -> header ^ "\n\n" ^ String.concat ~sep:"\n\n" shown_groups
+      in
+      let reason =
+        match (hit_limit, limit, hit_max_bytes, max_bytes) with
+        | true, Some l, true, Some mb ->
+            sprintf "--limit %d and --max-bytes %d" l mb
+        | true, Some l, false, _ -> sprintf "--limit %d" l
+        | false, _, true, Some mb -> sprintf "--max-bytes %d" mb
+        | _, _, _, Some mb -> sprintf "--max-bytes %d" mb
+        | _, Some l, _, _ -> sprintf "--limit %d" l
+        | _ -> "output bound"
+      in
+      let warning =
+        Diagnostic.warning
+          (sprintf
+             "directory output truncated (shown %d/%d file groups; reason: \
+              %s). Hint: narrow query with filter(...), use --non-zero for \
+              counts, or raise --limit/--max-bytes"
+             shown_count total_groups reason)
+      in
+      (stdout, Some warning)
 
-  let parse_single_file path =
-    try
-      let content = In_channel.read_all path in
-      Ok (Org.parse_string ~path:(Ordering.normalize_relative_path path) content)
-    with
-    | Sys_error message -> Error message
+  let apply_file_max_bytes ~max_bytes text =
+    match max_bytes with
+    | Some mb when String.length text > mb ->
+        let original_len = String.length text in
+        let truncated = truncate_utf8_bytes text mb in
+        let warning =
+          Diagnostic.warning
+            (sprintf
+               "output truncated to --max-bytes %d (original %d bytes). Hint: \
+                narrow query with filter(...) / [start:end] or raise \
+                --max-bytes"
+               mb original_len)
+        in
+        (truncated, [ warning ])
+    | _ -> (text, [])
 
-  let run_file_mode request =
-    match parse_single_file request.input_path with
-    | Error message ->
+  let run_file_mode ~date_context ~parsed_query request =
+    match Org.parse_file request.input_path with
+    | Error (Org.Io_error { detail; _ }) ->
         make_outcome Exit_code.Io_or_permission_error
-          ~stderr_lines:[ Diagnostic.error message ]
-    | Ok (Error parse_error) ->
+          ~stderr_lines:[ Diagnostic.error detail ]
+    | Error (Org.Parse_error parse_error) ->
         let message =
           sprintf "failed to parse %s: %s" request.input_path
             (Diagnostic.parse_reason_to_string parse_error.reason)
         in
         make_outcome Exit_code.Parse_coverage_error
           ~stderr_lines:[ Diagnostic.error message ]
-    | Ok (Ok doc) -> (
-        match request.query with
+    | Ok doc -> (
+        match parsed_query with
         | None ->
-            make_outcome Exit_code.Success ~stdout:(render_file_summary doc)
-        | Some query -> (
-            match run_query ?now:request.now ?tz:request.tz ~doc query with
-            | Ok text -> make_outcome Exit_code.Success ~stdout:text
-            | Error message ->
+            let stdout, warnings =
+              apply_file_max_bytes ~max_bytes:request.max_bytes
+                (render_file_summary doc)
+            in
+            make_outcome Exit_code.Success ~stdout ~stderr_lines:warnings
+        | Some stages -> (
+            match Eval.run_stages_text ~date_context ~doc stages with
+            | Ok (_value, text) ->
+                let stdout, warnings =
+                  apply_file_max_bytes ~max_bytes:request.max_bytes text
+                in
+                make_outcome Exit_code.Success ~stdout ~stderr_lines:warnings
+            | Error (`Miss message | `Error message) ->
                 make_outcome Exit_code.Query_or_usage_error
                   ~stderr_lines:[ ensure_error_prefix message ]))
 
-  let run_directory_mode request =
+  let is_zero_value = function
+    | Eval.Value.Int 0 -> true
+    | _ -> false
+
+  let run_directory_mode ~date_context ~parsed_query request =
     match Directory.scan request.input_path with
     | Error message ->
         make_outcome Exit_code.Io_or_permission_error
@@ -3601,20 +4091,23 @@ module Cli = struct
                     "parse coverage failure: zero candidate .org files parsed successfully";
                 ])
         else
-          match request.query with
+          match parsed_query with
           | None -> make_outcome Exit_code.Success ~stdout:summary ~stderr_lines:warnings
-          | Some query ->
+          | Some stages ->
               let rec eval_docs grouped = function
                 | [] -> Ok (List.rev grouped)
                 | { Directory.relative_path; doc } :: rest -> (
-                    match run_query ?now:request.now ?tz:request.tz ~doc query with
-                    | Error message ->
+                    match Eval.run_stages_text ~date_context ~doc stages with
+                    | Error (`Miss _) -> eval_docs grouped rest
+                    | Error (`Error message) ->
                         Error
                           (sprintf "query failed in %s: %s" relative_path
-                             (String.strip message))
-                    | Ok text ->
-                        if String.is_empty (String.strip text) then
-                          eval_docs grouped rest
+                             (strip_error_prefix message))
+                    | Ok (value, text) ->
+                        if
+                          String.is_empty (String.strip text)
+                          || (request.non_zero && is_zero_value value)
+                        then eval_docs grouped rest
                         else
                           let rendered_group = render_group ~relative_path ~text in
                           eval_docs (rendered_group :: grouped) rest)
@@ -3624,63 +4117,109 @@ module Cli = struct
                   make_outcome Exit_code.Query_or_usage_error
                     ~stdout:summary
                     ~stderr_lines:(warnings @ [ ensure_error_prefix message ])
-              | Ok grouped_results ->
-                  let stdout =
-                    render_directory_output ~counters:directory.counters
-                      ~grouped_results
+              | Ok all_groups ->
+                  let stdout, truncation_warning =
+                    bound_directory_output ~counters:directory.counters
+                      ~limit:request.limit ~max_bytes:request.max_bytes
+                      all_groups
                   in
-                  make_outcome Exit_code.Success ~stdout ~stderr_lines:warnings)
+                  let stderr_lines =
+                    match truncation_warning with
+                    | Some w -> warnings @ [ w ]
+                    | None -> warnings
+                  in
+                  make_outcome Exit_code.Success ~stdout ~stderr_lines)
+
+  let validate_request_upfront request =
+    match request.limit with
+    | Some n when n < 1 ->
+        Error
+          (sprintf "invalid --limit value %d (expected positive integer >= 1)" n)
+    | _ -> (
+        match request.max_bytes with
+        | Some n when n < 1 ->
+            Error
+              (sprintf
+                 "invalid --max-bytes value %d (expected positive integer >= 1)"
+                 n)
+        | _ -> (
+            match
+              try
+                Ok (Eval.Date_context.create ?now:request.now ?tz:request.tz ())
+              with Eval.Failure message -> Error message
+            with
+            | Error message -> Error message
+            | Ok date_context -> (
+                match request.query with
+                | None -> Ok (date_context, None)
+                | Some query -> (
+                    match Query.parse query with
+                    | Ok stages -> Ok (date_context, Some stages)
+                    | Error { message; position } ->
+                        Error
+                          (sprintf "query parse error at %d: %s" position
+                             message)))))
 
   let execute request =
-    let stat_result =
-      try Ok (Caml_unix.lstat request.input_path)
-      with
-      | Caml_unix.Unix_error (error, _, _) ->
-          Error
-            (sprintf "unable to access %s: %s" request.input_path
-               (Caml_unix.error_message error))
-    in
-    match stat_result with
+    match validate_request_upfront request with
     | Error message ->
-        make_outcome Exit_code.Io_or_permission_error
-          ~stderr_lines:[ Diagnostic.error message ]
-    | Ok stat -> (
-        match stat.st_kind with
-        | Caml_unix.S_DIR -> run_directory_mode request
-        | Caml_unix.S_REG -> run_file_mode request
-        | Caml_unix.S_LNK ->
-            let target_stat_result =
-              try Ok (Caml_unix.stat request.input_path)
-              with
-              | Caml_unix.Unix_error (error, _, _) ->
-                  Error
-                    (sprintf "unable to resolve symlink %s: %s"
-                       request.input_path
-                       (Caml_unix.error_message error))
-            in
-            (match target_stat_result with
-            | Error message ->
-                make_outcome Exit_code.Io_or_permission_error
-                  ~stderr_lines:[ Diagnostic.error message ]
-            | Ok target_stat -> (
-                match target_stat.st_kind with
-                | Caml_unix.S_REG -> run_file_mode request
-                | Caml_unix.S_DIR -> run_directory_mode request
-                | _ ->
-                    make_outcome Exit_code.Query_or_usage_error
-                      ~stderr_lines:
-                        [
-                          Diagnostic.error
-                            (sprintf
-                               "input path %S is a symlink and is skipped by \
-                                traversal rules"
-                               request.input_path);
-                        ]))
-        | _ ->
-            make_outcome Exit_code.Query_or_usage_error
-              ~stderr_lines:
-                [
-                  Diagnostic.error
-                    (sprintf "unsupported input path kind for %S" request.input_path);
-                ])
+        make_outcome Exit_code.Query_or_usage_error
+          ~stderr_lines:[ ensure_error_prefix message ]
+    | Ok (date_context, parsed_query) -> (
+        let stat_result =
+          try Ok (Caml_unix.lstat request.input_path)
+          with
+          | Caml_unix.Unix_error (error, _, _) ->
+              Error
+                (sprintf "unable to access %s: %s" request.input_path
+                   (Caml_unix.error_message error))
+        in
+        match stat_result with
+        | Error message ->
+            make_outcome Exit_code.Io_or_permission_error
+              ~stderr_lines:[ Diagnostic.error message ]
+        | Ok stat -> (
+            match stat.st_kind with
+            | Caml_unix.S_DIR ->
+                run_directory_mode ~date_context ~parsed_query request
+            | Caml_unix.S_REG ->
+                run_file_mode ~date_context ~parsed_query request
+            | Caml_unix.S_LNK ->
+                let target_stat_result =
+                  try Ok (Caml_unix.stat request.input_path)
+                  with
+                  | Caml_unix.Unix_error (error, _, _) ->
+                      Error
+                        (sprintf "unable to resolve symlink %s: %s"
+                           request.input_path
+                           (Caml_unix.error_message error))
+                in
+                (match target_stat_result with
+                | Error message ->
+                    make_outcome Exit_code.Io_or_permission_error
+                      ~stderr_lines:[ Diagnostic.error message ]
+                | Ok target_stat -> (
+                    match target_stat.st_kind with
+                    | Caml_unix.S_REG ->
+                        run_file_mode ~date_context ~parsed_query request
+                    | Caml_unix.S_DIR ->
+                        run_directory_mode ~date_context ~parsed_query request
+                    | _ ->
+                        make_outcome Exit_code.Query_or_usage_error
+                          ~stderr_lines:
+                            [
+                              Diagnostic.error
+                                (sprintf
+                                   "input path %S is a symlink and is skipped \
+                                    by traversal rules"
+                                   request.input_path);
+                            ]))
+            | _ ->
+                make_outcome Exit_code.Query_or_usage_error
+                  ~stderr_lines:
+                    [
+                      Diagnostic.error
+                        (sprintf "unsupported input path kind for %S"
+                           request.input_path);
+                    ]))
 end

@@ -58,9 +58,19 @@ let require_stdout outcome =
   | Some stdout -> stdout
   | None -> failwith "expected stdout output"
 
-let run_directory ?(strict = false) ?(query = None) root =
+let run_directory ?(strict = false) ?(query = None) ?limit ?max_bytes
+    ?(non_zero = false) root =
   let request : Oq.Cli.request =
-    { input_path = root; query; strict; now = None; tz = None }
+    {
+      input_path = root;
+      query;
+      strict;
+      now = None;
+      tz = None;
+      limit;
+      max_bytes;
+      non_zero;
+    }
   in
   Oq.Cli.execute request
 
@@ -117,7 +127,7 @@ let () =
   with_temp_dir (fun root ->
       let input_path = write_file root "single.ORG" "* Task\nBody\n" in
       let request : Oq.Cli.request =
-        { input_path; query = Some ".headings | .length"; strict = false; now = None; tz = None }
+        Oq.Cli.make_request ~query:".headings | .length" input_path
       in
       let outcome = Oq.Cli.execute request in
       assert_exit outcome Oq.Exit_code.Success;
@@ -128,7 +138,7 @@ let () =
   with_temp_dir (fun root ->
       let input_path = write_file root "single-no-ext" "* Task\nBody\n" in
       let request : Oq.Cli.request =
-        { input_path; query = Some ".headings | .length"; strict = false; now = None; tz = None }
+        Oq.Cli.make_request ~query:".headings | .length" input_path
       in
       let outcome = Oq.Cli.execute request in
       assert_exit outcome Oq.Exit_code.Success;
@@ -141,7 +151,7 @@ let () =
       let input_path = Filename.concat root "link.org" in
       Caml_unix.symlink target input_path;
       let request : Oq.Cli.request =
-        { input_path; query = Some ".headings | .length"; strict = false; now = None; tz = None }
+        Oq.Cli.make_request ~query:".headings | .length" input_path
       in
       let outcome = Oq.Cli.execute request in
       assert_exit outcome Oq.Exit_code.Success;
@@ -156,7 +166,7 @@ let () =
       let input_path = Filename.concat root "link-dir" in
       Caml_unix.symlink real_dir input_path;
       let request : Oq.Cli.request =
-        { input_path; query = Some ".headings | .length"; strict = false; now = None; tz = None }
+        Oq.Cli.make_request ~query:".headings | .length" input_path
       in
       let outcome = Oq.Cli.execute request in
       assert_exit outcome Oq.Exit_code.Success;
@@ -171,7 +181,7 @@ let () =
   with_temp_dir (fun root ->
       let input_path = write_file root ".org" "* Hidden file\nBody\n" in
       let request : Oq.Cli.request =
-        { input_path; query = Some ".headings | .length"; strict = false; now = None; tz = None }
+        Oq.Cli.make_request ~query:".headings | .length" input_path
       in
       let outcome = Oq.Cli.execute request in
       assert_exit outcome Oq.Exit_code.Success;

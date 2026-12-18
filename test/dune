@@ -80,3 +80,12 @@
  (libraries oq)
  (preprocess
   (pps ppx_jane)))
+
+(test
+ (name audit_regressions)
+ (modules audit_regressions)
+ (libraries oq)
+ (deps
+  (glob_files_rec fixtures/*.org))
+ (preprocess
+  (pps ppx_jane)))

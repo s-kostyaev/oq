@@ -61,7 +61,7 @@ let with_temp_dir f =
 
 let run_directory_query root query =
   let request : Oq.Cli.request =
-    { input_path = root; query = Some query; strict = false; now = None; tz = None }
+    Oq.Cli.make_request ~query root
   in
   Oq.Cli.execute request
 

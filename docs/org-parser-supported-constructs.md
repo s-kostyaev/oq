@@ -10,7 +10,7 @@ Source of truth: implementation in `lib/oq.ml` and coverage tests in `test/org_p
 - Parent/child hierarchy construction.
 - Section range calculation (`section_source`).
 - Space or tab is accepted after the star prefix.
-- References: `lib/oq.ml:305`, `lib/oq.ml:661`, `lib/oq.ml:842`.
+- References: `Oq.Org.parse_heading_line`, `Oq.Org.parse_string` (`add_heading` and section span computation) in `lib/oq.ml`.
 
 2. Heading components
 - TODO keyword (based on active TODO config).
@@ -18,7 +18,7 @@ Source of truth: implementation in `lib/oq.ml` and coverage tests in `test/org_p
 - Trailing tags in the form `:tag1:tag2:`.
 - Trailing tags are recognized when separated by spaces or tabs.
 - Tags-only headings are supported (for example `* :work:docs:`).
-- Reference: `lib/oq.ml:349`.
+- Reference: `Oq.Org.parse_heading_parts` and `Oq.Org.split_title_and_tags` in `lib/oq.ml`.
 
 3. Keyword lines `#+KEY: VALUE`
 - Generic file-level keyword parsing.
@@ -29,7 +29,7 @@ Source of truth: implementation in `lib/oq.ml` and coverage tests in `test/org_p
 - TODO keywords with fast-key/logging suffixes are normalized
   (for example `TODO(t)`, `WAIT(w@/!)`, `DONE(d!)`).
 - Multiple `#+TODO:` lines are merged into one effective workflow config.
-- References: `lib/oq.ml:369`, `lib/oq.ml:120`, `lib/oq.ml:795`.
+- References: `Oq.Org.parse_keyword_line`, `Oq.Org.Todo_config.parse_from_keyword_value`, and `Oq.Org.Todo_config.merge` in `lib/oq.ml`.
 
 4. Comment lines
 - Lines starting with `#` (but not `#+...`) are treated as comments and ignored by content indexing.
@@ -46,7 +46,7 @@ Source of truth: implementation in `lib/oq.ml` and coverage tests in `test/org_p
   (plain text mentioning `SCHEDULED:` does not create planning entries).
 - `.scheduled/.deadline/.closed` without a range include entries even when timestamp
   format is unsupported for date-range filtering.
-- References: `lib/oq.ml:528`, `lib/oq.ml:705`.
+- References: `Oq.Org.parse_planning_on_line` and `Oq.Org.parse_string` (`add_planning_entries`) in `lib/oq.ml`.
 
 6. Drawers and properties
 - Drawer open/close parsing using `:NAME:` and `:END:`.
@@ -70,7 +70,7 @@ Source of truth: implementation in `lib/oq.ml` and coverage tests in `test/org_p
 - Property values in `:PROPERTIES:` drawers are also scanned for links
   (for example `:URL: https://example.com`).
 - `.property("KEY")` matching is case-insensitive for property names.
-- References: `lib/oq.ml:382`, `lib/oq.ml:396`, `lib/oq.ml:763`.
+- References: `Oq.Org.parse_drawer_name`, `Oq.Org.parse_drawer_open`, `Oq.Org.is_drawer_end`, and `Oq.Org.parse_property_line` in `lib/oq.ml`.
 
 7. Blocks `#+BEGIN_...` / `#+END_...`
 - Indexed block types:
@@ -104,7 +104,7 @@ Source of truth: implementation in `lib/oq.ml` and coverage tests in `test/org_p
 - Link extraction runs inside non-code block bodies (for example `QUOTE`,
   `CENTER`, dynamic blocks) but remains disabled inside `SRC`/`EXAMPLE`
   and `COMMENT`.
-- References: `lib/oq.ml:419`, `lib/oq.ml:431`, `lib/oq.ml:463`.
+- References: `Oq.Org.parse_block_begin`, `Oq.Org.parse_block_end`, `Oq.Org.parse_dynamic_block_begin`, and `Oq.Org.is_dynamic_block_end` in `lib/oq.ml`.
 
 8. Links in text
 - Bracket links: `[[target][description]]` and `[[target]]`.
@@ -145,14 +145,14 @@ Source of truth: implementation in `lib/oq.ml` and coverage tests in `test/org_p
 - Leading punctuation before plain links is trimmed (including `.`), while
   relative file links starting with `./` or `../` are preserved.
 - Trailing sentence punctuation like `!` and `?` is trimmed from plain-link targets.
-- References: `lib/oq.ml:493`, `lib/oq.ml:502`, `lib/oq.ml:629`.
+- References: `Oq.Org.extract_bracket_links`, `Oq.Org.extract_angle_links`, `Oq.Org.extract_plain_links`, and `Oq.Org.collect_link_abbreviations` in `lib/oq.ml`.
 
 9. Tables
 - Table regions start with lines whose trimmed form begins with `|`.
 - Each table row is split into cells by `|`.
 - Link extraction runs on table-row text, so plain/bracket links inside cells
   are indexed.
-- References: `lib/oq.ml:469`, `lib/oq.ml:473`, `lib/oq.ml:777`.
+- References: `Oq.Org.is_table_line`, `Oq.Org.parse_table_row`, and `Oq.Org.parse_string` (`finalize_table`) in `lib/oq.ml`.
 
 ## Errors and Limitations
 
@@ -169,14 +169,13 @@ Source of truth: implementation in `lib/oq.ml` and coverage tests in `test/org_p
 3. Encoding
 - Invalid UTF-8 input returns `invalid_utf8`.
 - UTF-8 BOM at file start is tolerated and ignored.
-- References: `lib/oq.ml:579`, `test/org_parser_indexing.ml:110`.
+- References: `Oq.Org.Utf8.is_valid`, `Oq.Org.strip_utf8_bom`, and `Oq.Org.parse_file` (`Io_error` vs `Parse_error`) in `lib/oq.ml`; UTF-8/BOM tests in `test/org_parser_indexing.ml` and `test/audit_regressions.ml`.
 
 ## Test Validation
 
-Coverage is validated by `test/org_parser_indexing.ml`:
-- headings/sections: `test/org_parser_indexing.ml:29`,
-- TODO/planning: `test/org_parser_indexing.ml:50`,
-- properties/drawers: `test/org_parser_indexing.ml:57`,
-- blocks/links/tables: `test/org_parser_indexing.ml:66`,
-- opaque block tolerance: `test/org_parser_indexing.ml`,
-- error mapping: `test/org_parser_indexing.ml:78`.
+Coverage is validated by `test/org_parser_indexing.ml` and `test/audit_regressions.ml`:
+- headings/sections: `duplicate_headings.org` heading and span checks in `test/org_parser_indexing.ml`,
+- TODO/planning: `todo_workflows.org`, `todo-fast-keys.org`, `seq-typ-todo.org`, and `todo-multiple-lines.org` checks in `test/org_parser_indexing.ml`,
+- properties/drawers: `properties_drawers.org` and `properties-lowercase.org` checks in `test/org_parser_indexing.ml`,
+- blocks/links/tables: `blocks_links_tables.org`, opaque/dynamic block, and link-scheme checks in `test/org_parser_indexing.ml`,
+- error mapping & I/O separation: `Invalid_utf8` and `Oq.Diagnostic.parse_reason_to_string` checks in `test/org_parser_indexing.ml`, plus `Oq.Org.parse_file` `Io_error` vs `Parse_error` checks in `test/audit_regressions.ml`.

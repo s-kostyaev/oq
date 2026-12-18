@@ -66,9 +66,9 @@ oq notes.org ".tables | .length"
 ### 2.5 Directory Triage
 
 ```bash
-oq notes/ ".headings | .length"
-oq notes/ ".search('incident')"
-oq notes/ ".todos | filter(.state == 'NEXT') | map(.title)"
+oq --non-zero --limit 20 notes/ ".headings | .length"
+oq --limit 20 notes/ ".search('incident')"
+oq --limit 20 --max-bytes 16384 notes/ ".todos | filter(.state == 'NEXT') | map(.title)"
 oq --strict notes/ ".headings[0].title"
 ```
 
