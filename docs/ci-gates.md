@@ -15,7 +15,7 @@ This repository enforces CI gates in `.github/workflows/ci.yml`.
 5. Benchmark
    `bench/benchmark_check.exe` (500-file directory search stability and latency sanity)
 6. Release Preflight
-   release-profile install build plus packaged-asset validation on `ubuntu-latest` and `macos-14`
+   release-profile install build plus packaged-asset validation on `ubuntu-latest` and `macos-15`
 
 ## Local Reproduction
 

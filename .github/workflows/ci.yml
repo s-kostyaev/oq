@@ -58,7 +58,7 @@ jobs:
       matrix:
         os:
           - ubuntu-latest
-          - macos-14
+          - macos-15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
