@@ -110,8 +110,8 @@ let man =
        today, tomorrow, yesterday, this_week, next_7d. \
        .scheduled/.deadline also support overdue.";
     `P "Regex search uses /pattern/flags with flags from: i, m, s. Escape \
-        interior slashes as \\/. For a literal search starting with '/', \
-        escape the leading slash as '\\/...' (paths like '/etc/hosts' also \
+        interior slashes as $(b,\\\\/). For a literal search starting with '/', \
+        escape the leading slash as $(b,\\\\/...) (paths like '/etc/hosts' also \
         match literally).";
     `P "Examples:";
     `Pre
