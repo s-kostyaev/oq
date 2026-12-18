@@ -11,7 +11,7 @@ This repository enforces CI gates in `.github/workflows/ci.yml`.
 3. Golden
    `diagnostic_golden`, `query_evaluator_core`
 4. Integration
-   `query_evaluator_org_enrichments`, `directory_mode`, `agent_workflow_scenarios`
+   `query_evaluator_org_enrichments`, `directory_mode`, `agent_workflow_scenarios`, `audit_regressions`
 5. Benchmark
    `bench/benchmark_check.exe` (500-file directory search stability and latency sanity)
 6. Release Preflight
@@ -19,9 +19,11 @@ This repository enforces CI gates in `.github/workflows/ci.yml`.
 
 ## Local Reproduction
 
-Run the same sequence locally:
+Run the same sequence locally via `make ci` (or step by step):
 
 ```bash
+make ci
+# or individually:
 dune build
 opam lint oq.opam
 dune exec test/smoke.exe
@@ -34,8 +36,7 @@ dune exec test/query_evaluator_core.exe
 dune exec test/query_evaluator_org_enrichments.exe
 dune exec test/directory_mode.exe
 dune exec test/agent_workflow_scenarios.exe
+dune exec test/audit_regressions.exe
 dune exec bench/benchmark_check.exe
-opam exec -- dune build --profile release @install
-bash scripts/release/package_assets.sh preflight-local
-bash scripts/release/verify_packaged_assets.sh preflight-local
+make release-preflight
 ```
