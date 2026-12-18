@@ -178,13 +178,8 @@ let () =
   List.iter scenarios ~f:(fun scenario ->
       List.iter scenario.steps ~f:(fun step ->
           let request : Oq.Cli.request =
-            {
-              input_path = scenario.input_path;
-              query = Some step.query;
-              strict = step.strict;
-              now = step.now;
-              tz = step.tz;
-            }
+            Oq.Cli.make_request ~query:step.query ~strict:step.strict
+              ?now:step.now ?tz:step.tz scenario.input_path
           in
           let first = Oq.Cli.execute request in
           let second = Oq.Cli.execute request in
