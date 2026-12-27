@@ -12,6 +12,9 @@ jobs:
     container:
       image: ocaml/opam:ubuntu-24.04-ocaml-5.1
       options: --user root
+      volumes:
+        - /etc/localtime:/etc/localtime:ro
+        - /usr/share/zoneinfo:/usr/share/zoneinfo:ro
     env:
       OPAMROOT: /home/opam/.opam
       OPAMYES: "true"
