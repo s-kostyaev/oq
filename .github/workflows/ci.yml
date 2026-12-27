@@ -11,6 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ocaml/opam:ubuntu-24.04-ocaml-5.1
+      options: --user root
     env:
       OPAMROOT: /home/opam/.opam
       OPAMYES: "true"
