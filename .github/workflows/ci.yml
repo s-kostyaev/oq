@@ -21,11 +21,11 @@ jobs:
       OPAMCOLOR: always
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Cache opam switch
         id: opam-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: /home/opam/.opam
           key: opam-ubuntu-24.04-5.1-${{ hashFiles('oq.opam', 'dune-project') }}
@@ -78,7 +78,7 @@ jobs:
           - macos-15
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup OCaml
         uses: ocaml/setup-ocaml@v3
@@ -87,7 +87,7 @@ jobs:
 
       - name: Cache opam switch
         id: opam-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.opam
