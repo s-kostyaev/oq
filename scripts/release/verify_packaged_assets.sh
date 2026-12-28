@@ -53,3 +53,10 @@ fi
     shasum -a 256 -c "$checksum_name"
   fi
 )
+
+tmp_extract="$(mktemp -d)"
+trap 'rm -rf "$tmp_extract"' EXIT
+tar -xzf "$archive" -C "$tmp_extract"
+pkg_dir="${tmp_extract}/oq-${tag}-${platform}-${arch}"
+test -x "${pkg_dir}/oq"
+test -f "${pkg_dir}/share/oq/skills/oq/SKILL.md"
