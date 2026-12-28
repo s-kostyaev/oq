@@ -25,7 +25,7 @@ jobs:
           - macos-15
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup OCaml
         uses: ocaml/setup-ocaml@v3
@@ -63,7 +63,7 @@ jobs:
         run: bash scripts/release/verify_packaged_assets.sh "${{ steps.resolve_tag.outputs.value }}"
 
       - name: Upload release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: oq-release-${{ matrix.os }}
           path: dist/*
@@ -74,7 +74,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download packaged artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: dist
 
@@ -94,7 +94,7 @@ jobs:
           fi
 
       - name: Publish GitHub release assets
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.resolve_tag.outputs.value }}
           files: dist/**/*.tar.gz*
