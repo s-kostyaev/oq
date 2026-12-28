@@ -9,12 +9,27 @@
 - Deterministic date behavior via `--now` (RFC3339) and `--tz` (IANA timezone).
 - Directory mode with stable ordering, parse warnings, and strict parse coverage mode.
 
-## Requirements
+## Installation
 
-- OCaml `>= 5.1`
-- dune `>= 3.14`
+### Homebrew (macOS & Linux, no OCaml required)
 
-## Install Locally
+```bash
+brew install s-kostyaev/tap/oq
+```
+
+### Prebuilt Binaries (GitHub Releases, no OCaml required)
+
+Download the archive for your platform (`darwin-arm64` or `linux-x86_64`) from
+[GitHub Releases](https://github.com/s-kostyaev/oq/releases/latest):
+
+```bash
+tar -xzf oq-v1.1.1-darwin-arm64.tar.gz
+install -m 755 oq-v1.1.1-darwin-arm64/oq /usr/local/bin/oq
+```
+
+### Build from Source
+
+Requires OCaml `>= 5.1` and dune `>= 3.14`.
 
 ```bash
 git clone https://github.com/s-kostyaev/oq.git
