@@ -17,15 +17,19 @@
 brew install s-kostyaev/tap/oq
 ```
 
+The bundled agent skill is installed at `$(brew --prefix)/share/oq/skills/oq`.
+
 ### Prebuilt Binaries (GitHub Releases, no OCaml required)
 
 Download the archive for your platform (`darwin-arm64` or `linux-x86_64`) from
 [GitHub Releases](https://github.com/s-kostyaev/oq/releases/latest):
 
 ```bash
-tar -xzf oq-v1.1.1-darwin-arm64.tar.gz
-install -m 755 oq-v1.1.1-darwin-arm64/oq /usr/local/bin/oq
+tar -xzf oq-v1.1.2-darwin-arm64.tar.gz
+install -m 755 oq-v1.1.2-darwin-arm64/oq /usr/local/bin/oq
 ```
+
+Each archive also includes the agent skill under `share/oq/skills/oq`.
 
 ### Build from Source
 

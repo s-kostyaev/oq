@@ -23,8 +23,12 @@ checksum="${archive}.sha256"
 rm -rf "$payload_dir" "$archive" "$checksum"
 mkdir -p "$payload_dir"
 
-cp "$binary_path" "${payload_dir}/oq"
+cp -L "$binary_path" "${payload_dir}/oq"
 cp README.md LICENSE "$payload_dir/"
+if [[ -d skills/oq ]]; then
+  mkdir -p "${payload_dir}/share/oq/skills"
+  cp -RL skills/oq "${payload_dir}/share/oq/skills/oq"
+fi
 
 tar -czf "$archive" -C "$dist_dir" "$package_root"
 (
