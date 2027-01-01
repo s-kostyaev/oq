@@ -1,0 +1,15 @@
+ruleDirs:
+  - rules
+testConfigs:
+  - testDir: rule-tests
+customLanguages:
+  ocaml:
+    libraryPath: .ast-grep/parsers/libtree-sitter-ocaml.so
+    languageSymbol: tree_sitter_ocaml
+    extensions: [ml]
+    expandoChar: _
+  ocamli:
+    libraryPath: .ast-grep/parsers/libtree-sitter-ocaml-interface.so
+    languageSymbol: tree_sitter_ocaml_interface
+    extensions: [mli]
+    expandoChar: _

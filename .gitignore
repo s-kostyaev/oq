@@ -19,3 +19,6 @@ _opam/
 *.swo
 *~
 .DS_Store
+
+# ast-grep local parser cache links
+.ast-grep/

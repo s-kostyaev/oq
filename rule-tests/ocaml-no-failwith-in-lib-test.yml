@@ -1,0 +1,30 @@
+id: ocaml-no-failwith-in-lib
+valid:
+  - |
+    let parse s = if String.is_empty s then Error `Empty else Ok s
+  - |
+    let failwith_msg = "not a call"
+  - |
+    let%expect_test "inline expect test" =
+      match parse "" with
+      | Error _ -> ()
+      | Ok _ -> failwith "expected error"
+  - |
+    let%test "inline test" =
+      match parse "" with
+      | Error _ -> true
+      | Ok _ -> failwith "expected error"
+  - |
+    let%test_unit "inline test unit" =
+      match parse "" with
+      | Error _ -> ()
+      | Ok _ -> invalid_arg "expected error"
+invalid:
+  - |
+    let parse s = if String.is_empty s then failwith "empty" else s
+  - |
+    let check n = if n < 0 then invalid_arg "negative" else n
+  - |
+    let boom () = Core.failwith "unexpected"
+  - |
+    let boom_stdlib () = Stdlib.invalid_arg "unexpected"
