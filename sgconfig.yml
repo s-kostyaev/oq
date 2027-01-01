@@ -8,8 +8,3 @@ customLanguages:
     languageSymbol: tree_sitter_ocaml
     extensions: [ml]
     expandoChar: _
-  ocamli:
-    libraryPath: .ast-grep/parsers/libtree-sitter-ocaml-interface.so
-    languageSymbol: tree_sitter_ocaml_interface
-    extensions: [mli]
-    expandoChar: _

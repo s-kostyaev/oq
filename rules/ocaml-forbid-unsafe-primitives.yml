@@ -1,11 +1,12 @@
 id: ocaml-forbid-unsafe-primitives
 language: ocaml
 severity: error
-message: Avoid unsafe primitives Obj.magic, Sys.command, and Unix.system.
+message: Avoid unsafe primitives Obj.magic, Sys.command, and Unix/Core_unix/Caml_unix.system.
 note: >-
-  `Obj.magic` bypasses OCaml's type system; `Sys.command` and `Unix.system`
-  invoke a shell with string interpolation risk. `oq` is a pure-OCaml Org query
-  engine and must not cast types unsafely or spawn shell commands.
+  `Obj.magic` bypasses OCaml's type system; `Sys.command` and
+  `Unix`/`Core_unix`/`Caml_unix.system` invoke a shell with string interpolation
+  risk. Use typed variants/records and explicit argv-based process spawning
+  instead of shell commands.
 rule:
   kind: value_path
-  regex: '^((Stdlib\.)?(Obj\.magic|Sys\.command)|(Unix|Caml_unix|Core_unix)\.system)$'
+  regex: '^(?:Stdlib\.)?(?:Obj\.magic|Sys\.command|(?:Unix|Core_unix|Caml_unix)\.system)$'

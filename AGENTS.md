@@ -9,6 +9,7 @@ Run from the repository root (prefix with `opam exec --` when your shell does no
 - Build: `make build` (`dune build`)
 - Test suite: `make test` (`dune runtest`)
 - Opam lint: `make lint` (`opam lint oq.opam`)
+- AST lint: `make lint-ast` (`ast-grep` rule tests and scan; run by `make ci` when `ast-grep` is installed)
 - Benchmark gate: `make bench` (`dune exec bench/benchmark_check.exe`)
 - Full local CI gate: `make ci`
 

@@ -4,6 +4,8 @@ valid:
     let coerce = function `Int n -> n | `Str s -> Int.of_string s
   - |
     let list_entries dir = Stdlib.Sys.readdir dir
+  - |
+    let run_proc ~prog ~args ~env = Core_unix.create_process_env ~prog ~args ~env ()
 invalid:
   - |
     let cast x = Obj.magic x
@@ -15,5 +17,7 @@ invalid:
     let run_sh_stdlib cmd = Stdlib.Sys.command cmd
   - |
     let run_unix cmd = Unix.system cmd
+  - |
+    let run_core_unix cmd = Core_unix.system cmd
   - |
     let run_caml_unix cmd = Caml_unix.system cmd
