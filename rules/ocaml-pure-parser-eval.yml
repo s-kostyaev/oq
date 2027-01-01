@@ -1,0 +1,48 @@
+id: ocaml-pure-parser-eval
+language: ocaml
+severity: error
+files:
+  - 'lib/**/*.ml'
+  - '**/lib/**/*.ml'
+ignores:
+  - 'test/**'
+  - '**/test/**'
+  - 'bin/**'
+  - '**/bin/**'
+message: Forbidden OS/filesystem I/O module reference inside pure lib/ parser, evaluator, or normalizer code.
+note: >-
+  Keep `lib/unicode_nfc.ml` and the pure `lib/oq.ml` modules (`Exit_code`,
+  `Diagnostic`, `Ordering`, `Org` string parsing, `Query`, and `Eval`)
+  independent of `Unix`, `Core_unix`, `Caml_unix`, `Sys`, `In_channel`, and
+  `Out_channel`. Confine filesystem and I/O calls to `Org.parse_file`,
+  `Directory`, `Cli`, or `bin/`.
+rule:
+  all:
+    - kind: module_name
+    - regex: '^(Unix|Core_unix|Caml_unix|Sys|In_channel|Out_channel)$'
+    - inside:
+        any:
+          - kind: module_path
+          - kind: extended_module_path
+    - not:
+        any:
+          - inside:
+              kind: module_binding
+              has:
+                kind: module_name
+                regex: '^(Directory|Cli)$'
+              stopBy: end
+          - all:
+              - inside:
+                  kind: module_binding
+                  has:
+                    kind: module_name
+                    regex: '^Org$'
+                  stopBy: end
+              - inside:
+                  kind: let_binding
+                  has:
+                    field: pattern
+                    kind: value_name
+                    regex: '^parse_file$'
+                  stopBy: end

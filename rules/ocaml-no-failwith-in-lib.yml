@@ -1,0 +1,28 @@
+id: ocaml-no-failwith-in-lib
+language: ocaml
+severity: warning
+files:
+  - 'lib/**/*.ml'
+  - '**/lib/**/*.ml'
+ignores:
+  - 'test/**'
+  - '**/test/**'
+  - 'bin/**'
+  - '**/bin/**'
+message: Avoid untyped failwith/invalid_arg exceptions in lib/; return a typed domain error instead.
+note: >-
+  oq/AGENTS.md: Preserve deterministic exit-code classes (0 success, 1 query/usage,
+  2 I/O/path, 3 parse coverage) by returning typed `Result.t` / `Diagnostic` errors
+  instead of raising untyped `failwith` or `invalid_arg`. Inline `let%test`,
+  `let%test_unit`, and `let%expect_test` blocks are automatically excluded.
+rule:
+  all:
+    - kind: value_path
+    - regex: '^((Base|Core|Stdlib)\.)?(failwith|invalid_arg)$'
+    - not:
+        inside:
+          kind: value_definition
+          has:
+            kind: attribute_id
+            regex: '^(test|test_unit|expect_test)$'
+          stopBy: end

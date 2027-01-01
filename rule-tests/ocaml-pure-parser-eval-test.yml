@@ -1,0 +1,50 @@
+id: ocaml-pure-parser-eval
+valid:
+  - |
+    let normalize s = String.lowercase s
+  - |
+    module Query = struct
+      let parse src = Ok src
+    end
+  - |
+    module Eval = struct
+      let eval query doc = (query, doc)
+    end
+  - |
+    module Org = struct
+      let parse_string s = Ok s
+      let parse_file path = In_channel.read_all path
+    end
+  - |
+    module Directory = struct
+      let entries dir = Stdlib.Sys.readdir dir
+      let stat path = Caml_unix.lstat path
+    end
+  - |
+    module Cli = struct
+      let stat path = Caml_unix.lstat path
+    end
+invalid:
+  - |
+    open Unix
+    let cwd () = getcwd ()
+  - |
+    let read_it path = In_channel.read_all path
+  - |
+    module Query = struct
+      let load path = In_channel.read_all path
+    end
+  - |
+    module Eval = struct
+      let entries dir = Stdlib.Sys.readdir dir
+    end
+  - |
+    module Org = struct
+      let parse_string path = In_channel.read_all path
+    end
+  - |
+    let write_it path data = Out_channel.write_all path ~data
+  - |
+    let now () = Core_unix.gettimeofday ()
+  - |
+    let stat path = Caml_unix.lstat path

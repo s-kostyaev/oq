@@ -1,0 +1,19 @@
+id: ocaml-forbid-unsafe-primitives
+valid:
+  - |
+    let coerce = function `Int n -> n | `Str s -> Int.of_string s
+  - |
+    let list_entries dir = Stdlib.Sys.readdir dir
+invalid:
+  - |
+    let cast x = Obj.magic x
+  - |
+    let cast_stdlib x = Stdlib.Obj.magic x
+  - |
+    let run_sh cmd = Sys.command cmd
+  - |
+    let run_sh_stdlib cmd = Stdlib.Sys.command cmd
+  - |
+    let run_unix cmd = Unix.system cmd
+  - |
+    let run_caml_unix cmd = Caml_unix.system cmd
