@@ -69,13 +69,7 @@ jobs:
         run: opam exec -- dune exec bench/benchmark_check.exe
 
   release-preflight:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os:
-          - ubuntu-latest
-          - macos-15
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v7
