@@ -25,6 +25,8 @@ invalid:
   - |
     let check n = if n < 0 then invalid_arg "negative" else n
   - |
-    let boom () = Core.failwith "unexpected"
+    let boom_base () = Base.failwith "unexpected"
+  - |
+    let boom_core () = Core.failwith "unexpected"
   - |
     let boom_stdlib () = Stdlib.invalid_arg "unexpected"

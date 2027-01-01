@@ -9,16 +9,16 @@ ignores:
   - '**/test/**'
   - 'bin/**'
   - '**/bin/**'
-message: Avoid untyped failwith/invalid_arg exceptions in lib/; return a typed domain error instead.
+message: Avoid untyped failwith/invalid_arg exceptions in lib/; return a typed error instead.
 note: >-
-  oq/AGENTS.md: Preserve deterministic exit-code classes (0 success, 1 query/usage,
-  2 I/O/path, 3 parse coverage) by returning typed `Result.t` / `Diagnostic` errors
-  instead of raising untyped `failwith` or `invalid_arg`. Inline `let%test`,
-  `let%test_unit`, and `let%expect_test` blocks are automatically excluded.
+  Return a typed `Result.t` / `Or_error.t` / domain diagnostic error across
+  library boundaries instead of raising untyped `failwith` or `invalid_arg`.
+  Inline `let%test`, `let%test_unit`, and `let%expect_test` blocks are
+  automatically excluded by AST structure.
 rule:
   all:
     - kind: value_path
-    - regex: '^((Base|Core|Stdlib)\.)?(failwith|invalid_arg)$'
+    - regex: '^(?:(?:Base|Core|Stdlib)\.)?(?:failwith|invalid_arg)$'
     - not:
         inside:
           kind: value_definition
